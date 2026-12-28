@@ -1,5 +1,5 @@
 import * as Phaser from 'phaser';
-import { createGame, type Action, type GameEvent, type RulesGame } from '../core/game';
+import { PORT, createGame, type Action, type GameEvent, type RulesGame } from '../core/game';
 import { LEVELS, LEVEL_SEED } from '../levels';
 import { finished, levelsDone } from '../progress';
 import { box, button, label, star } from '../view/button';
@@ -12,6 +12,10 @@ export class Game extends Phaser.Scene {
     private rules!: RulesGame;
     private view!: PlayView;
     private played: Action[] = [];
+    /** Everything that happened, steps of the road too: a win can be kept from it. */
+    private log: unknown[] = [];
+    /** Time not yet given to the rules, in ms. */
+    private owed = 0;
     private cover?: Phaser.GameObjects.Container;
     private driven = 0;
     /** How long the screen has been at rest after the last word of the rules. */
@@ -25,6 +29,8 @@ export class Game extends Phaser.Scene {
     init(data: { index?: number }): void {
         this.index = Phaser.Math.Clamp(data.index ?? 0, 0, LEVELS.length - 1);
         this.played = [];
+        this.log = [];
+        this.owed = 0;
         this.cover = undefined;
         this.driven = 0;
         this.restedMs = 0;
@@ -43,16 +49,25 @@ export class Game extends Phaser.Scene {
     private easiest(): Extract<GameEvent, { type: 'drove' }> | null {
         const { level } = LEVELS[this.index];
         const ways = level.trucks.flatMap((_, truck) => {
-            const trial = createGame(level, LEVEL_SEED);
+const trial = createGame(level, LEVEL_SEED);
+            const useful = trial.snapshot().sand.some((column) => column[0] === level.trucks[truck].colour);
             trial.input({ type: 'pick', truck });
-            const events = trial.input({ type: 'drive' });
-            return events[0].type === 'drove' && events.some((event) => event.type === 'scooped') ? [events[0]] : [];
+            const [event] = trial.input({ type: 'drive' });
+            return useful && event.type === 'drove' ? [event] : [];
         });
         return ways.sort((a, b) => a.path.length - b.path.length)[0] ?? null;
     }
 
     override update(_time: number, delta: number): void {
-        this.view.update(Math.min(delta, 50) / 1000);
+        const passed = Math.min(delta, 100);
+        if (!this.cover) this.owed += passed;
+        for (; this.owed >= PORT.stepMs; this.owed -= PORT.stepMs) {
+            if (this.rules.status !== 'playing' || this.rules.snapshot().stuck) continue;
+            const events = this.rules.step!();
+            if (import.meta.env.DEV) this.log.push(['step']);
+            this.view.step(events);
+        }
+        this.view.update(passed / 1000, this.owed / PORT.stepMs);
         const waits = this.rules.status !== 'playing' || this.rules.snapshot().stuck;
         if (!waits || this.cover) return;
         this.restedMs = this.view.quiet ? this.restedMs + delta : 0;
@@ -88,7 +103,10 @@ export class Game extends Phaser.Scene {
     /** A move takes effect at once; the pictures follow. So fast fingers are never held back. */
     private act(action: Action): GameEvent[] {
         const events = this.rules.input(action);
-        if (events[0].type !== 'refused') this.played.push(action);
+        if (events[0].type !== 'refused') {
+            this.played.push(action);
+            this.log.push(['input', action]);
+        }
         this.view.play(events);
         if (this.guided && events[0].type === 'drove') {
             this.driven++;
@@ -143,7 +161,7 @@ export class Game extends Phaser.Scene {
 
     private won(): void {
         finished(this.index);
-        if (import.meta.env.DEV) (window as unknown as { lastWin: unknown }).lastWin = { level: LEVELS[this.index].id, seed: LEVEL_SEED, play: this.played };
+        if (import.meta.env.DEV) (window as unknown as { lastWin: unknown }).lastWin = { level: LEVELS[this.index].id, seed: LEVEL_SEED, play: this.log };
         const card = this.open('All clear!', PALETTE.green, 780);
         SOUND.won();
         const { level } = LEVELS[this.index];

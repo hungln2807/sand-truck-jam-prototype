@@ -47,8 +47,8 @@ export const COLOURS: Record<string, { sand: number; cab: string; box: string; d
 /** The picture of sand: its left upper corner, and how big a grain is. */
 export const SAND = { x: 70, y: 196, grain: 8 } as const;
 
-/** The road: a loop, its upper straight runs right below the picture. Middle lines. */
-export const ROAD = { left: 92, right: 688, top: 721, bottom: 825, width: 62, truck: 48 } as const;
+/** The road: a loop, its upper straight runs right below the picture. Middle lines; where the drawn straights end. */
+export const ROAD = { left: 104, right: 676, top: 721, bottom: 825, width: 62, truck: 52 } as const;
 
 /** The yard is fitted into this box. */
 export const YARD = { middleX: WIDTH / 2, top: 906, maxWidth: 584, maxHeight: 584, maxCell: 92, wall: 22 } as const;
@@ -56,15 +56,14 @@ export const YARD = { middleX: WIDTH / 2, top: 906, maxWidth: 584, maxHeight: 58
 export const DEPTH = { ground: 0, road: 2, sand: 5, yard: 8, truck: 20, held: 40, driving: 60, grains: 70, head: 80, guide: 90, panel: 200 } as const;
 
 export const MOTION = {
-    /** Cells a second: a truck under the finger, and one driving out by itself. */
-    dragCells: 38,
+    /** Cells a second: a truck that glides into its cell, one sent out by itself; and it is out of the gate after so many seconds at the latest. */
+    settleCells: 9,
     driveCells: 16,
-    /** Points a second on the road; waiting work makes everything on the road faster, up to so many times. */
-    roadSpeed: 780,
-    hurryPerPass: 0.07,
-    hurryMost: 3.2,
-    /** Rows a second squared: how the sand comes down. */
-    sandFall: 420,
-    grainFlyMs: 190,
+    driveOutS: 0.25,
+    /** Points a second of a full truck on its way off the screen. */
+    leaveSpeed: 430,
+    grainFlyMs: 200,
+    /** How long a puff of dust behind a truck is seen. */
+    puffMs: 420,
     resultDelayMs: 350
 } as const;

@@ -4,6 +4,7 @@ Every published version stays playable at its own URL. The [landing page](https:
 
 ## latest (main) <Badge type="tip" text="Live" />
 
+- Closer to the reference after its recording: the road runs in real time at one steady speed, sand flows into slopes, a truck follows the finger freely.
 - First playable: three levels, dragging trucks, the sand road, one extra place when stuck.
 
 [Play latest](https://hungln2807.github.io/sand-truck-jam-prototype/demo/)

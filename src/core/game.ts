@@ -1,6 +1,7 @@
+import { Heap } from './heap';
 import { TUNING } from './tuning';
 
-export const PORT = { version: 1, mode: 'turn' as 'turn' | 'realtime', stepMs: 0 };
+export const PORT = { version: 1, mode: 'realtime' as 'turn' | 'realtime', stepMs: 50 };
 
 export type Side = 'top' | 'bottom' | 'left' | 'right';
 
@@ -46,16 +47,17 @@ export interface Cell {
 }
 
 /**
- * path: the cells the truck passes, the one it stands on first. gate: its number in the level's list.
- * scooped: one drive past the picture; the truck took counts[i] grains from the bottom of columns[i], and what lay above came down.
+ * path: the cells the truck passes, the one it stands on first. gate: its number in the level's list. joins: where on the road it will come in.
+ * scooped: in one step the truck took a grain from the bottom of each of these columns (a column may be there twice). Then the sand slid (heap.ts).
  */
 export type GameEvent =
     | { type: 'refused' }
     | { type: 'picked'; truck: number }
     | { type: 'dropped'; truck: number }
     | { type: 'slid'; truck: number; path: Cell[] }
-    | { type: 'drove'; truck: number; path: Cell[]; gate: number }
-    | { type: 'scooped'; truck: number; columns: number[]; counts: number[] }
+    | { type: 'drove'; truck: number; path: Cell[]; gate: number; joins: number }
+    | { type: 'arrived'; truck: number }
+    | { type: 'scooped'; truck: number; columns: number[] }
     | { type: 'full'; truck: number }
     | { type: 'stuck' }
     | { type: 'placeAdded'; places: number }
@@ -67,6 +69,9 @@ export interface TruckState {
     y: number;
     where: 'yard' | 'road' | 'gone';
     load: number;
+    /** On the road: where its middle is on the loop, and how many steps it still needs to get there from the gate. */
+    at: number;
+    coming: number;
 }
 
 export interface Snapshot {
@@ -110,7 +115,7 @@ interface Reached extends Cell {
 class SandGame implements RulesGame {
     status: 'playing' | 'won' | 'lost' = 'playing';
     private readonly level: Level;
-    private readonly sand: string[];
+    private readonly sand: Heap<string>;
     private readonly total: number;
     private left: number;
     private readonly trucks: TruckState[];
@@ -122,11 +127,31 @@ class SandGame implements RulesGame {
 
     constructor(level: Level) {
         this.level = level;
-        this.sand = [...level.sand[0]].map((_, column) => level.sand.map((row) => row[column]).reverse().join(''));
+        this.sand = new Heap([...level.sand[0]].map((_, column) => level.sand.map((row) => row[column]).reverse()));
         this.total = this.left = level.sand.reduce((sum, row) => sum + row.length, 0);
-        this.trucks = level.trucks.map(({ x, y }) => ({ x, y, where: 'yard', load: 0 }));
+        this.trucks = level.trucks.map(({ x, y }) => ({ x, y, where: 'yard', load: 0, at: 0, coming: 0 }));
         this.places = level.places;
         this.mustFit();
+    }
+
+    /** One tick of the road: trucks drive on, scoop what they find, and the sand slides. */
+    step(): GameEvent[] {
+        const events: GameEvent[] = [];
+        if (this.status !== 'playing' || this.stuck) return events;
+        for (const truck of [...this.road]) {
+            const state = this.trucks[truck];
+            if (state.coming > 0) this.come(truck, events);
+            else {
+                this.driveOn(truck);
+                this.scoop(truck, events);
+            }
+        }
+        if (this.left === 0) return this.end('won', events);
+        if (this.road.length < this.places || this.road.some((truck) => this.finds(truck))) return events;
+        if (this.extra <= 0) return this.end('lost', events);
+        this.stuck = true;
+        events.push({ type: 'stuck' });
+        return events;
     }
 
     actions(): Action[] {
@@ -139,7 +164,7 @@ class SandGame implements RulesGame {
         if (this.picked < 0) return out;
         out.push({ type: 'drop' });
         const reach = this.reach(this.picked);
-        if (this.wayOut(this.picked, reach)) out.push({ type: 'drive' });
+        if (this.road.length < this.places && this.wayOut(this.picked, reach)) out.push({ type: 'drive' });
         for (const { x, y } of reach.slice(1).sort((a, b) => a.y - b.y || a.x - b.x)) out.push({ type: 'slide', x, y });
         return out;
     }
@@ -152,7 +177,7 @@ class SandGame implements RulesGame {
     snapshot(): Snapshot {
         return {
             status: this.status,
-            sand: [...this.sand],
+            sand: this.sand.columns.map((column) => column.join('')),
             left: this.left,
             total: this.total,
             trucks: this.trucks.map((truck) => ({ ...truck })),
@@ -196,59 +221,84 @@ class SandGame implements RulesGame {
             this.picked = -1;
             return [{ type: 'slid', truck, path: pathTo(reach, at) }];
         }
-        const out = action.type === 'drive' ? this.wayOut(truck, reach) : null;
+        const out = action.type === 'drive' && this.road.length < this.places ? this.wayOut(truck, reach) : null;
         return out && this.drive(truck, pathTo(reach, out.at), out.gate);
     }
 
     private drive(truck: number, path: Cell[], gate: number): GameEvent[] {
-        const events: GameEvent[] = [{ type: 'drove', truck, path, gate }];
         this.picked = -1;
-        const end = path[path.length - 1];
-        Object.assign(this.trucks[truck], { x: end.x, y: end.y, where: 'road' });
+        const { x, y } = path[path.length - 1];
+        const { side } = this.level.gates[gate];
+        const { straight, loop, wayFrom, joinLeft, joinRight } = TUNING;
+        // The lower straight runs from right to left, half a loop after the upper one.
+const middle = (x + this.span(truck)[0] / 2) / this.level.yard.width;
+        const toLeft = side === 'left' || (side === 'bottom' && middle < 1 / 2);
+        const share = side === 'top' ? middle : toLeft ? joinLeft : joinRight;
+        const joins = Math.round(loop / 2 + straight * (1 - share));
+        Object.assign(this.trucks[truck], { x, y, where: 'road', at: joins, coming: wayFrom[side] });
         this.road.push(truck);
-        this.scoopAll(events);
-        if (this.left === 0) return this.end('won', events);
-        if (this.road.length < this.places) return events;
-        if (this.extra <= 0) return this.end('lost', events);
-        this.stuck = true;
-        events.push({ type: 'stuck' });
-        return events;
+        return [{ type: 'drove', truck, path, gate, joins }];
     }
 
-    /** The trucks on the road drive past the picture one after the other, round after round, until a whole round brings nothing. */
-    private scoopAll(events: GameEvent[]): void {
-        for (let took = true; took; ) {
-            took = false;
-            for (const truck of [...this.road]) {
-                const pass = this.scoop(truck);
-                if (!pass) continue;
-                took = true;
-                events.push(pass);
-                if (this.trucks[truck].load < this.level.trucks[truck].holds) continue;
-                this.trucks[truck].where = 'gone';
-                this.road = this.road.filter((one) => one !== truck);
-                events.push({ type: 'full', truck });
+    /** From the gate to the road; there it waits until there is room between the others. */
+    private come(truck: number, events: GameEvent[]): void {
+        const state = this.trucks[truck];
+        const others = this.road.filter((other) => other !== truck && this.trucks[other].coming === 0);
+        const room = others.every((other) => Math.min(this.ahead(truck, other), this.ahead(other, truck)) >= this.gap(truck, other));
+        if (state.coming === 1 && !room) return;
+        state.coming--;
+        if (state.coming === 0) events.push({ type: 'arrived', truck });
+    }
+
+    private driveOn(truck: number): void {
+        const state = this.trucks[truck];
+        let far: number = state.at < TUNING.straight ? TUNING.slow : TUNING.fast;
+        for (const other of this.road) {
+            if (other === truck || this.trucks[other].coming > 0) continue;
+            far = Math.min(far, Math.max(0, this.ahead(truck, other) - this.gap(truck, other)));
+        }
+        state.at = (state.at + far) % TUNING.loop;
+    }
+
+    /** How far the other truck is in front of this one, once round at most. */
+    private ahead(truck: number, other: number): number {
+        return (this.trucks[other].at - this.trucks[truck].at + TUNING.loop) % TUNING.loop;
+    }
+
+    private gap(one: number, other: number): number {
+        return ((this.level.trucks[one].size + this.level.trucks[other].size) * TUNING.cell) / 2 + TUNING.space;
+    }
+
+    /** Whether grains of this truck's colour lie at the bottom anywhere. */
+    private finds(truck: number): boolean {
+        return this.sand.columns.some((column) => column[0] === this.level.trucks[truck].colour);
+    }
+
+    /** From the columns over its box the truck takes the grains of its colour that lie at the very bottom. */
+    private scoop(truck: number, events: GameEvent[]): void {
+        const { colour, holds } = this.level.trucks[truck];
+        const state = this.trucks[truck];
+        const wide = this.sand.columns.length;
+        const across = TUNING.straight / wide;
+        // Just before the start of the loop the box already lies under the first columns.
+        const at = state.at > TUNING.loop - TUNING.reach * across ? state.at - TUNING.loop : state.at;
+        const middle = Math.floor(at / across);
+        const columns: number[] = [];
+        for (let column = Math.max(0, middle - TUNING.reach); column <= Math.min(wide - 1, middle + TUNING.reach); column++) {
+            for (let i = 0; i < TUNING.grainsPerStep && this.sand.columns[column][0] === colour && state.load < holds; i++) {
+                this.sand.take(column);
+                state.load++;
+                this.left--;
+                columns.push(column);
             }
         }
-    }
-
-    /** One truck, once past the picture from left to right: from each column the grains of its colour that lie at the very bottom. */
-    private scoop(truck: number): GameEvent | null {
-        const { colour, holds } = this.level.trucks[truck];
-        const columns: number[] = [];
-        const counts: number[] = [];
-        for (let column = 0; column < this.sand.length; column++) {
-            const most = Math.min(TUNING.grainsPerPass, holds - this.trucks[truck].load);
-            let count = 0;
-            while (count < most && this.sand[column][count] === colour) count++;
-            if (count === 0) continue;
-            this.sand[column] = this.sand[column].slice(count);
-            this.trucks[truck].load += count;
-            this.left -= count;
-            columns.push(column);
-            counts.push(count);
-        }
-        return columns.length > 0 ? { type: 'scooped', truck, columns, counts } : null;
+        if (columns.length === 0) return;
+        this.sand.settle(columns);
+        events.push({ type: 'scooped', truck, columns });
+        if (state.load < holds) return;
+        state.where = 'gone';
+        this.road = this.road.filter((one) => one !== truck);
+        events.push({ type: 'full', truck });
     }
 
     private canMove(truck: number): boolean {

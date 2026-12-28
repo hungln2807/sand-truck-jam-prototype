@@ -11,7 +11,7 @@ Order of priority. Milestones are scope buckets, not dates.
 ### M1: What the first players say
 | Item | Chapter |
 |---|---|
-| Difficulty of the three levels, speed of the road, straight falling sand | [Rules](./rules) |
+| Difficulty of the three levels, speed of the road, flowing sand | [Rules](./rules) |
 
 ## 4.3 Known issues {#known-issues}
 

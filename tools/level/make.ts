@@ -1,9 +1,10 @@
 /**
  * Makes the yards of the levels from the pictures of sand: node --import tsx tools/level/make.ts [level id] [--check]
  * The way out is built backwards: the truck that leaves last is parked first, so there is always an order that works.
- * --check: exit 1 when a level file is not what this makes.
+ * It writes the level and the win it was built for (src/levels/wins). The road runs in real time; between two trucks the maker waits until nobody finds sand.
+ * --check: exit 1 when a level file is not what this makes. --search: look for another yard instead of the kept one (`seed`).
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createGame, type Gate, type Level, type RulesGame, type Truck } from '../../src/core/game';
 
 interface Plan {
@@ -19,14 +20,16 @@ interface Plan {
     wanted: [number, number];
     /** Fewest trucks on the road at the busiest moment of the way the level is built for. */
     busiest: number;
+    /** The yard that was kept. */
+    seed: number;
 }
 
 const PLANS: Plan[] = [
-    { id: '001', name: 'Goldfish', picture: 'goldfish', places: 5, yard: { width: 6, height: 6 }, grainsPerCell: 210, wanted: [75, 100], busiest: 2,
+    { id: '001', name: 'Goldfish', picture: 'goldfish', places: 5, yard: { width: 6, height: 6 }, grainsPerCell: 210, wanted: [75, 100], busiest: 2, seed: 2,
       gates: [{ side: 'top', from: 2, size: 2 }, { side: 'left', from: 3, size: 1 }, { side: 'right', from: 1, size: 2 }, { side: 'bottom', from: 1, size: 1 }] },
-    { id: '002', name: 'Frog', picture: 'frog', places: 5, yard: { width: 7, height: 7 }, grainsPerCell: 128, wanted: [25, 50], busiest: 3,
+    { id: '002', name: 'Frog', picture: 'frog', places: 5, yard: { width: 7, height: 7 }, grainsPerCell: 128, wanted: [25, 50], busiest: 3, seed: 2,
       gates: [{ side: 'top', from: 1, size: 1 }, { side: 'top', from: 4, size: 2 }, { side: 'left', from: 4, size: 2 }, { side: 'right', from: 2, size: 1 }, { side: 'bottom', from: 5, size: 1 }] },
-    { id: '003', name: 'Captain Octopus', picture: 'octopus', places: 5, yard: { width: 9, height: 8 }, grainsPerCell: 86, wanted: [3, 15], busiest: 4,
+    { id: '003', name: 'Captain Octopus', picture: 'octopus', places: 5, yard: { width: 9, height: 8 }, grainsPerCell: 86, wanted: [3, 15], busiest: 4, seed: 3,
       gates: [{ side: 'top', from: 3, size: 1 }, { side: 'top', from: 6, size: 2 }, { side: 'left', from: 2, size: 1 }, { side: 'right', from: 1, size: 2 }, { side: 'right', from: 5, size: 1 }, { side: 'bottom', from: 2, size: 2 }] }
 ];
 const SEED = 1;
@@ -65,20 +68,38 @@ function loads(sand: string[], grainsPerCell: number): Load[] {
     });
 }
 
+/** Lets the road run until no truck on it finds sand any more. Returns how many steps that took. */
+function run(game: RulesGame): number {
+    let steps = 0;
+    for (; steps < 20000 && game.status === 'playing'; steps++) {
+        const now = game.snapshot();
+        if (now.stuck || now.road.every((truck) => now.trucks[truck].coming === 0 && !now.sand.some((column) => column[0] === colours.get(game)![truck]))) break;
+        for (let i = 0; i < 4; i++) game.step!();
+    }
+    return steps * 4;
+}
+const colours = new WeakMap<RulesGame, string[]>();
+function start(level: Level): RulesGame {
+    const game = createGame(level, SEED);
+    colours.set(game, level.trucks.map((truck) => truck.colour));
+    return game;
+}
+
 const send = (game: RulesGame, truck: number) => game.input({ type: 'pick', truck })[0].type !== 'refused' && game.input({ type: 'drive' })[0].type !== 'refused';
 
 /** An order that wins on the road when nobody blocks anybody, with a busy road on the way. */
 function order(plan: Plan, sand: string[], all: Load[], roll: (count: number) => number): number[] | null {
     const open: Level = { name: '', sand, places: plan.places, yard: { width: 3, height: all.length }, gates: [{ side: 'left', from: 0, size: all.length }],
                           trucks: all.map((load, y) => ({ ...load, x: 0, y, facing: 'left' })) };
-    for (let tries = 0; tries < 400; tries++) {
-        const game = createGame(open, SEED);
+    for (let tries = 0; tries < 60; tries++) {
+        const game = start(open);
         const out: number[] = [];
         let most = 0;
         while (game.status === 'playing' && !game.snapshot().stuck) {
             const yard = game.snapshot().trucks.flatMap((truck, i) => (truck.where === 'yard' ? [i] : []));
             const truck = yard[roll(yard.length)];
             send(game, truck);
+            run(game);
             out.push(truck);
             most = Math.max(most, game.snapshot().road.length);
         }
@@ -143,12 +164,13 @@ function careless(level: Level, plays = 100): number {
     const roll = dice(77);
     let won = 0;
     for (let play = 0; play < plays; play++) {
-        const game = createGame(level, SEED);
+        const game = start(level);
         while (game.status === 'playing' && !game.snapshot().stuck) {
             const yard = game.snapshot().trucks.flatMap((truck, i) => (truck.where === 'yard' ? [i] : []));
             let sent = false;
             while (!sent && yard.length) sent = send(game, yard.splice(roll(yard.length), 1)[0]);
             if (!sent) break;
+            run(game);
         }
         if (game.status === 'won') won++;
     }
@@ -157,27 +179,59 @@ function careless(level: Level, plays = 100): number {
 
 const freeNow = (level: Level) => level.trucks.filter((_, truck) => send(createGame(level, SEED), truck)).length;
 
-function make(plan: Plan): { level: Level; win: number[]; careless: number } {
+/** Plays the trucks in this order: one every so many steps as soon as it can leave, or, with 0, each when the road has come to rest. */
+function drive(level: Level, leaving: number[], every: number): { play: unknown[]; steps: number } | null {
+    const game = start(level);
+    const play: unknown[] = [];
+    let steps = 0;
+    const go = (count: number) => {
+        for (let i = 0; i < count && game.status === 'playing'; i++, steps++) {
+            game.step!();
+            play.push(['step']);
+        }
+    };
+    for (const truck of leaving) {
+        while (every && game.status === 'playing' && !game.snapshot().stuck && game.snapshot().road.length >= level.places) go(10);
+        if (!send(game, truck)) return null;
+        play.push(['input', { type: 'pick', truck }], ['input', { type: 'drive' }]);
+        if (every) go(every);
+        else for (let more = true; more; ) {
+            const now = game.snapshot();
+            more = game.status === 'playing' && !now.stuck && now.road.some((one) => now.trucks[one].coming > 0 || now.sand.some((column) => column[0] === level.trucks[one].colour));
+            if (more) go(4);
+        }
+    }
+    while (game.status === 'playing' && !game.snapshot().stuck && steps < 12000) go(20);
+    return game.status === 'won' ? { play, steps } : null;
+}
+
+type Made = { level: Level; seed: number; careless: number; play: unknown[]; steps: number };
+
+function make(plan: Plan): Made {
     const sand = readFileSync(`tools/level/pictures/${plan.picture}.txt`, 'utf8').trim().split('\n');
     const all = loads(sand, plan.grainsPerCell);
-    const cells = all.reduce((sum, load) => sum + load.size, 0);
-    if (process.argv.includes('--tell')) console.log(`${plan.id}: ${all.length} trucks, ${cells} of ${plan.yard.width * plan.yard.height} cells`);
+    const search = process.argv.includes('--search');
     const seen: number[] = [];
-    for (let seed = 1; seed <= 3000; seed++) {
+    for (let seed = search ? 1 : plan.seed; seed <= (search ? 3000 : plan.seed); seed++) {
         const roll = dice(seed * 7919);
         const leaving = order(plan, sand, all, roll);
         const trucks = leaving && park(plan, all, leaving, roll);
         if (!trucks) continue;
         const level: Level = { name: plan.name, sand, places: plan.places, yard: plan.yard, gates: plan.gates, trucks };
-        if (freeNow(level) > Math.ceil(all.length / 2)) continue;
-        const share = careless(level, 40);
-        seen.push(share);
-        if (share < plan.wanted[0] || share > plan.wanted[1]) continue;
-        const exact = careless(level, 300);
-        if (exact < plan.wanted[0] || exact > plan.wanted[1]) continue;
-        const game = createGame(level, SEED);
-        if (!leaving.every((truck) => send(game, truck)) || game.status !== 'won') throw new Error(`${plan.id}: the way it was built for does not win`);
-        return { level, win: leaving, careless: exact };
+        let share = -1;
+        if (search) {
+            if (freeNow(level) > Math.ceil(all.length / 2)) continue;
+            share = careless(level, 24);
+            seen.push(share);
+            if (share < plan.wanted[0] || share > plan.wanted[1]) continue;
+            share = careless(level);
+            if (share < plan.wanted[0] || share > plan.wanted[1]) continue;
+        }
+        const won = [60, 80, 100, 140, 0].reduce<ReturnType<typeof drive>>((found, every) => found ?? drive(level, leaving, every), null);
+        if (!won && search) continue;
+        if (!won) throw new Error(`${plan.id}: the way it was built for does not win`);
+        const { play, steps } = won;
+        return { level, seed, careless: share, play, steps };
     }
     throw new Error(`${plan.id}: nothing fits the plan; careless players won ${seen.slice(0, 30).join(', ')} of 100`);
 }
@@ -200,6 +254,8 @@ for (const plan of PLANS.filter((one) => !process.argv[2] || process.argv[2].sta
         continue;
     }
     writeFileSync(file, text(made.level));
-    console.log(`${plan.id} ${plan.name}: ${made.level.trucks.length} trucks, ${freeNow(made.level)} free at the start, ${made.careless} of 100 careless players win`);
+    mkdirSync('src/levels/wins', { recursive: true });
+    writeFileSync(`src/levels/wins/${plan.id}.json`, `${JSON.stringify({ play: made.play })}\n`);
+console.log(`${plan.id} ${plan.name}: seed ${made.seed}, ${made.level.trucks.length} trucks, ${freeNow(made.level)} free at the start, ${made.careless < 0 ? '?' : made.careless} of 100 careless players win; its win takes ${Math.round(made.steps / 20)} s on the road`);
 }
 process.exit(stale ? 1 : 0);

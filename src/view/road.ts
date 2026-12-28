@@ -1,5 +1,6 @@
 import * as Phaser from 'phaser';
-import type { GameEvent, Truck } from '../core/game';
+import type { GameEvent, Truck, TruckState } from '../core/game';
+import { TUNING } from '../core/tuning';
 import { label } from './button';
 import { COLOURS, DEPTH, MOTION, ROAD, SAND, WIDTH } from './look';
 import type { SandView } from './sand';
@@ -7,53 +8,51 @@ import { SOUND } from './sound';
 import { CELL, heap, truckPicture } from './truck';
 
 type Point = { x: number; y: number };
-type Pass = Extract<GameEvent, { type: 'scooped' }> & { last: boolean };
 
 const RADIUS = (ROAD.bottom - ROAD.top) / 2;
-const STRAIGHT = ROAD.right - ROAD.left;
-const HALF_TURN = Math.PI * RADIUS;
-const LOOP = 2 * STRAIGHT + 2 * HALF_TURN;
+const MIDDLE = (ROAD.top + ROAD.bottom) / 2;
 const SCALE = ROAD.truck / CELL;
-const SPACE = 12;
+/** Points on the screen for one tenth of a column, the measure the rules use for the road. */
+const TENTH = SAND.grain / 10;
+/** Where the drawn straight begins and ends, in that measure. The bends are drawn a little below the ends of the picture. */
+const BEGIN = (ROAD.left - SAND.x) / TENTH;
+const END = (ROAD.right - SAND.x) / TENTH;
+const HALF = TUNING.loop / 2;
 
-/** Where a truck is after so many points of the loop, and which way it looks. 0: under the left end of the picture. */
-function onLoop(at: number): Point & { turn: number } {
-    const s = ((at % LOOP) + LOOP) % LOOP;
-    const middle = (ROAD.top + ROAD.bottom) / 2;
-    if (s < STRAIGHT) return { x: ROAD.left + s, y: ROAD.top, turn: 0 };
-    if (s < STRAIGHT + HALF_TURN) {
-        const turn = (s - STRAIGHT) / RADIUS;
-        return { x: ROAD.right + Math.sin(turn) * RADIUS, y: middle - Math.cos(turn) * RADIUS, turn };
+/** Where the rules' place on the loop is on the screen, and which way a truck looks there. */
+export function onLoop(at: number): Point & { turn: number } {
+    const s = ((at % TUNING.loop) + TUNING.loop) % TUNING.loop;
+    if (s >= BEGIN && s <= END) return { x: SAND.x + s * TENTH, y: ROAD.top, turn: 0 };
+    if (s > END && s < HALF + BEGIN) {
+        const turn = ((s - END) / (HALF + BEGIN - END)) * Math.PI;
+        return { x: ROAD.right + Math.sin(turn) * RADIUS, y: MIDDLE - Math.cos(turn) * RADIUS, turn };
     }
-    if (s < 2 * STRAIGHT + HALF_TURN) return { x: ROAD.right - (s - STRAIGHT - HALF_TURN), y: ROAD.bottom, turn: Math.PI };
-    const turn = (s - 2 * STRAIGHT - HALF_TURN) / RADIUS;
-    return { x: ROAD.left - Math.sin(turn) * RADIUS, y: middle + Math.cos(turn) * RADIUS, turn: Math.PI + turn };
+    if (s >= HALF + BEGIN && s <= HALF + END) return { x: ROAD.right - (s - HALF - BEGIN) * TENTH, y: ROAD.bottom, turn: Math.PI };
+    const past = s > HALF ? s - HALF - END : s + HALF - END;
+    const turn = (past / (HALF + BEGIN - END)) * Math.PI;
+    return { x: ROAD.left - Math.sin(turn) * RADIUS, y: MIDDLE + Math.cos(turn) * RADIUS, turn: Math.PI + turn };
 }
-
-/** The place of the lower straight below this point. */
-const joinAt = (x: number) => STRAIGHT + HALF_TURN + (ROAD.right - Phaser.Math.Clamp(x, ROAD.left, ROAD.right));
 
 interface Driver {
     truck: number;
     look: Truck;
     body: Phaser.GameObjects.Container;
-    picture: Phaser.GameObjects.Image;
     heap: Phaser.GameObjects.Graphics;
     percent: Phaser.GameObjects.Text;
     load: number;
-    state: 'coming' | 'waiting' | 'round' | 'leaving';
-    /** Still to drive before the loop. */
+    /** From the gate to the road, its length, and how many steps were left when it set out. */
     way: Point[];
-    at: number;
+    long: number;
+    steps: number;
+    leaving: boolean;
     turn: number;
-    pass?: Pass;
-    next: number;
+    was: { at: number; coming: number };
+    now: { at: number; coming: number };
 }
 
-/** The trucks on the road. The rules have settled long ago who takes what; here it is shown, in the same order. */
+/** The trucks on the road. Where they are and what they scoop is the rules' word, step by step; between two steps they glide. */
 export class RoadView {
-    private readonly drivers: Driver[] = [];
-    private readonly passes: Pass[] = [];
+    private readonly drivers = new Map<number, Driver>();
     private readonly flying: { from: Point; to: Driver; colour: number; age: number; side: number }[] = [];
     private readonly grains: Phaser.GameObjects.Graphics;
 
@@ -61,122 +60,87 @@ export class RoadView {
         this.grains = scene.add.graphics().setDepth(DEPTH.grains);
     }
 
-    /** Trucks one sees on the road that are not on their way out. */
-    get count(): number {
-        return this.drivers.filter((driver) => driver.state !== 'leaving').length;
-    }
-
-    /** Everything the rules said has been shown. Trucks that wait for their colour go on driving round. */
+    /** No grain is in the air and nobody is on the way out. Trucks that only drive round do not count. */
     get quiet(): boolean {
-        return this.passes.length === 0 && this.flying.length === 0 && this.drivers.every((driver) => driver.state === 'round' && !driver.pass);
+        return this.flying.length === 0 && [...this.drivers.values()].every((driver) => !driver.leaving);
     }
 
-    /** A truck has come out of the yard at the first point of `way`; the last one lies on the lower straight. */
-    enter(truck: number, look: Truck, way: Point[], turn: number): void {
+    /** A truck has come out of the yard at the first point of `way`; from its last point it goes to its place on the road. */
+    enter(truck: number, look: Truck, way: Point[], turn: number, state: TruckState): void {
         const body = this.scene.add.container(way[0].x, way[0].y).setDepth(DEPTH.driving).setScale(SCALE);
-        const picture = this.scene.add.image(0, 0, truckPicture(this.scene, look.colour, look.size, 'right'));
         const load = this.scene.add.graphics();
         const percent = label(this.scene, heap(look.size).x, 0, '', 38, '#ffffff', { stroke: '#2a2440', strokeThickness: 9 });
-        body.add([picture, load, percent]);
-        this.drivers.push({ truck, look, body, picture, heap: load, percent, load: 0, state: 'coming', way: way.slice(1), at: joinAt(way[way.length - 1].x), turn, next: 0 });
-        this.pose(this.drivers[this.drivers.length - 1]);
+        body.add([this.scene.add.image(0, 0, truckPicture(this.scene, look.colour, look.size, 'right')), load, percent]);
+        const all = [...way, onLoop(state.at)];
+        const long = all.slice(1).reduce((sum, point, i) => sum + Math.hypot(point.x - all[i].x, point.y - all[i].y), 0);
+        const place = { at: state.at, coming: state.coming };
+        this.drivers.set(truck, { truck, look, body, heap: load, percent, load: 0, way: all, long, steps: Math.max(1, state.coming), leaving: false, turn, was: place, now: place });
     }
 
-    /** What the rules say the trucks scoop, in order. */
-    scoop(events: GameEvent[]): void {
-        events.forEach((event) => {
-            if (event.type === 'scooped') this.passes.push({ ...event, last: false });
-            else if (event.type === 'full') [...this.passes].reverse().find((pass) => pass.truck === event.truck)!.last = true;
-        });
+    /** The rules have made one step. */
+    step(events: GameEvent[], trucks: TruckState[]): void {
+        for (const driver of this.drivers.values()) {
+            driver.was = driver.now;
+            driver.now = { at: trucks[driver.truck].at, coming: trucks[driver.truck].coming };
+        }
+        for (const event of events) {
+            if (event.type === 'scooped') this.take(event.truck, event.columns);
+            else if (event.type === 'full') this.full(event.truck);
+        }
     }
 
-    update(seconds: number): void {
-        const hurry = Math.min(MOTION.hurryMost, 1 + this.passes.length * MOTION.hurryPerPass);
-        const step = MOTION.roadSpeed * hurry * seconds;
-        const round = this.drivers.filter((driver) => driver.state === 'round');
-        const crowded = this.drivers.length > 7;
-        const before = new Map(round.map((driver) => [driver, driver.at]));
-        for (const driver of [...this.drivers]) {
-            if (driver.state === 'coming') this.come(driver, step);
-            else if (driver.state === 'waiting') {
-                const clear = round.every((other) => {
-                    const apart = Math.abs(((driver.at - before.get(other)! + LOOP * 1.5) % LOOP) - LOOP / 2);
-                    return apart > this.room(driver, other);
-                });
-                if (clear || crowded) driver.state = 'round';
-            } else if (driver.state === 'leaving') {
-                driver.body.x += step * 1.15;
-                if (driver.body.x > WIDTH + 120) this.remove(driver);
-            } else {
-                const blocked = !crowded && round.some((other) => {
-                    if (other === driver) return false;
-                    const ahead = (((before.get(other)! - before.get(driver)!) % LOOP) + LOOP) % LOOP;
-                    return ahead > 0 && ahead < this.room(driver, other) + step;
-                });
-                if (!blocked) this.goRound(driver, step);
+    /** between: how much of the time to the next step has gone, 0 to 1. */
+    update(seconds: number, between: number): void {
+        for (const driver of [...this.drivers.values()]) {
+            if (driver.leaving) this.drive(driver, seconds);
+            else if (driver.was.coming > 0) this.come(driver, seconds, between);
+            else {
+                const far = (driver.now.at - driver.was.at + TUNING.loop) % TUNING.loop;
+                const { x, y, turn } = onLoop(driver.was.at + far * between);
+                driver.body.setPosition(x, y);
+                driver.turn = Phaser.Math.Angle.RotateTo(driver.turn, turn, seconds * 14);
             }
-            if (this.drivers.includes(driver)) this.pose(driver);
+            this.pose(driver);
         }
         this.fly(seconds);
     }
 
-    private room(one: Driver, other: Driver): number {
-        return ((one.look.size + other.look.size) * ROAD.truck) / 2 + SPACE;
-    }
-
-    private come(driver: Driver, step: number): void {
-        for (let left = step * 0.9; left > 0 && driver.way.length > 0; ) {
-            const to = driver.way[0];
-            const far = Math.hypot(to.x - driver.body.x, to.y - driver.body.y);
-            const wanted = Math.atan2(to.y - driver.body.y, to.x - driver.body.x);
-            if (far > 2) driver.turn = Phaser.Math.Angle.RotateTo(driver.turn, wanted, step * 0.022);
-            if (far > left) {
-                driver.body.x += ((to.x - driver.body.x) * left) / far;
-                driver.body.y += ((to.y - driver.body.y) * left) / far;
-                return;
+    private come(driver: Driver, seconds: number, between: number): void {
+        const left = driver.was.coming + (driver.now.coming - driver.was.coming) * between;
+        let far = Phaser.Math.Clamp(1 - left / driver.steps, 0, 1) * driver.long;
+        for (let i = 1; i < driver.way.length; i++) {
+            const [from, to] = [driver.way[i - 1], driver.way[i]];
+            const part = Math.hypot(to.x - from.x, to.y - from.y);
+            if (far > part && i < driver.way.length - 1) {
+                far -= part;
+                continue;
             }
-            driver.body.setPosition(to.x, to.y);
-            driver.way.shift();
-            left -= far;
+            const share = part === 0 ? 1 : Math.min(1, far / part);
+            driver.body.setPosition(from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share);
+            if (part > 2) driver.turn = Phaser.Math.Angle.RotateTo(driver.turn, Math.atan2(to.y - from.y, to.x - from.x), seconds * 14);
+            return;
         }
-        if (driver.way.length === 0) driver.state = 'waiting';
     }
 
-    private goRound(driver: Driver, step: number): void {
-        const was = driver.at % LOOP;
-        driver.at = was + step;
-        if (driver.at >= LOOP) {
-            driver.at -= LOOP;
-            // Under the left end of the picture: is it this truck's turn to take something?
-            if (this.passes[0]?.truck === driver.truck) {
-                driver.pass = this.passes.shift();
-                driver.next = 0;
-            }
-        }
-        const pass = driver.pass;
-        if (!pass) return;
-        const columns = this.sand.width / SAND.grain;
-        while (driver.next < pass.columns.length && driver.at >= ((pass.columns[driver.next] + 0.5) / columns) * STRAIGHT) {
-            this.take(driver, pass.columns[driver.next], pass.counts[driver.next]);
-            driver.next++;
-        }
-        if (driver.at < STRAIGHT) return;
-        driver.pass = undefined;
-        if (!pass.last) return;
-        driver.state = 'leaving';
-        driver.body.setPosition(ROAD.left + driver.at, ROAD.top);
-        driver.turn = 0;
-        driver.percent.setText('✓').setColor('#8dff6a');
-        SOUND.full();
+    private drive(driver: Driver, seconds: number): void {
+        const { body } = driver;
+        const step = MOTION.leaveSpeed * seconds;
+        body.x += step;
+        body.y += Phaser.Math.Clamp(ROAD.top - body.y, -step, step);
+        driver.turn = Phaser.Math.Angle.RotateTo(driver.turn, 0, seconds * 10);
+        if (body.x < WIDTH + 130) return;
+        this.drivers.delete(driver.truck);
+        for (let i = this.flying.length - 1; i >= 0; i--) if (this.flying[i].to === driver) this.flying.splice(i, 1);
+        body.destroy();
     }
 
-    private take(driver: Driver, column: number, count: number): void {
-        this.sand.take(column, count);
-        driver.load += count;
+    private take(truck: number, columns: number[]): void {
+        this.sand.take(columns);
+        const driver = this.drivers.get(truck);
+        if (!driver) return;
+        driver.load += columns.length;
         const colour = COLOURS[driver.look.colour].sand;
-        for (let i = 0; i < Math.min(3, count); i++) {
-            this.flying.push({ from: { x: this.sand.columnX(column) + (i - 1) * 3, y: this.sand.bottom - 4 - i * 9 }, to: driver, colour, age: -i * 0.02, side: ((column * 13 + i * 7) % 9) - 4 });
-        }
+        columns.forEach((column, i) => this.flying.push({ from: { x: this.sand.columnX(column), y: this.sand.bottom - 3 }, to: driver, colour, age: -((i * 7) % 5) * 0.012, side: ((column * 13 + i * 7) % 9) - 4 }));
         SOUND.grain();
         const share = driver.load / driver.look.holds;
         const { x, width, height } = heap(driver.look.size);
@@ -186,6 +150,14 @@ export class RoadView {
             .fillStyle(Phaser.Display.Color.HexStringToColor(COLOURS[driver.look.colour].cab).color).fillEllipse(x, -3, wide * 0.92, high * 0.84)
             .fillStyle(0xffffff, 0.28).fillEllipse(x - wide * 0.14, -high * 0.2, wide * 0.35, high * 0.22);
         driver.percent.setText(`${Math.min(100, Math.floor(share * 100))}%`);
+    }
+
+    private full(truck: number): void {
+        const driver = this.drivers.get(truck);
+        if (!driver) return;
+        driver.leaving = true;
+        driver.percent.setText('✓').setColor('#8dff6a');
+        SOUND.full();
     }
 
     private fly(seconds: number): void {
@@ -204,22 +176,10 @@ export class RoadView {
         }
     }
 
-    private pose(driver: Driver): void {
-        if (driver.state === 'round') {
-            const { x, y, turn } = onLoop(driver.at);
-            driver.body.setPosition(x, y);
-            driver.turn = Phaser.Math.Angle.RotateTo(driver.turn, turn, 0.35);
-        }
-        // Driving left, the truck is turned over instead of standing on its head.
-        const over = Math.cos(driver.turn) < -0.01;
-        driver.body.setRotation(over ? driver.turn - Math.PI : driver.turn).setScale(over ? -SCALE : SCALE, SCALE);
-        if (over) driver.body.setRotation(driver.turn + Math.PI);
-        driver.percent.setScale(over ? -1 : 1, 1);
-    }
-
-    private remove(driver: Driver): void {
-        this.drivers.splice(this.drivers.indexOf(driver), 1);
-        driver.body.destroy();
-        for (let i = this.flying.length - 1; i >= 0; i--) if (this.flying[i].to === driver) this.flying.splice(i, 1);
+    /** Driving left, the truck is turned over instead of standing on its head. */
+    private pose({ body, turn, percent }: Driver): void {
+        const over = Math.cos(turn) < -0.01;
+        body.setRotation(over ? turn + Math.PI : turn).setScale(over ? -SCALE : SCALE, SCALE);
+        percent.setScale(over ? -1 : 1, 1);
     }
 }
