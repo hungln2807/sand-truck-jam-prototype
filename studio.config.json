@@ -14,7 +14,7 @@
   "assets": [],
   "checks": [
     {
-      "name": "the yards are what tools/level/make.ts makes from the pictures of sand",
+      "name": "every level holds its picture of sand and its kept win still wins",
       "run": "node --import tsx tools/level/make.ts --check"
     }
   ],

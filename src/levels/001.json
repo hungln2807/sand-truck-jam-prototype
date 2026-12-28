@@ -9,15 +9,15 @@
     { "side": "bottom", "from": 1, "size": 1 }
   ],
   "trucks": [
-    { "colour": "B", "size": 3, "holds": 594, "x": 1, "y": 1, "facing": "up" },
-    { "colour": "B", "size": 2, "holds": 396, "x": 2, "y": 3, "facing": "down" },
+    { "colour": "B", "size": 3, "holds": 594, "x": 5, "y": 3, "facing": "up" },
+    { "colour": "B", "size": 2, "holds": 396, "x": 2, "y": 1, "facing": "left" },
     { "colour": "B", "size": 2, "holds": 396, "x": 3, "y": 5, "facing": "right" },
-    { "colour": "N", "size": 3, "holds": 680, "x": 3, "y": 2, "facing": "down" },
-    { "colour": "N", "size": 2, "holds": 453, "x": 0, "y": 2, "facing": "down" },
-    { "colour": "O", "size": 3, "holds": 661, "x": 5, "y": 1, "facing": "down" },
-    { "colour": "O", "size": 3, "holds": 661, "x": 4, "y": 2, "facing": "up" },
+    { "colour": "N", "size": 3, "holds": 680, "x": 0, "y": 0, "facing": "down" },
+    { "colour": "N", "size": 2, "holds": 453, "x": 5, "y": 0, "facing": "down" },
+    { "colour": "O", "size": 3, "holds": 661, "x": 1, "y": 0, "facing": "right" },
+    { "colour": "O", "size": 3, "holds": 661, "x": 4, "y": 2, "facing": "down" },
     { "colour": "O", "size": 2, "holds": 441, "x": 1, "y": 5, "facing": "left" },
-    { "colour": "W", "size": 2, "holds": 518, "x": 5, "y": 4, "facing": "up" }
+    { "colour": "W", "size": 2, "holds": 518, "x": 2, "y": 2, "facing": "right" }
   ],
   "sand": [
     "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",

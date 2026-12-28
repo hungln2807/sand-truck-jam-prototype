@@ -57,13 +57,13 @@ A level cannot jam in the yard alone: sliding can always be undone, and a truck 
 | Gates | On which side, where and how wide |
 | Trucks | Colour, place, length, where the cab is, how many grains fill it |
 
-The yards are made by `tools/level/make.ts`, backwards from the last truck to leave, so there is always an order that works without the extra place.
+The yards are made by `tools/level/make.ts`, backwards from the last truck to leave. A win without the extra place is kept for each level and checked.
 
 | Level | Yard | Trucks | Colours | Of 100 players who send out any free truck and then wait, this many win without the extra place |
 |---|---|---|---|---|
-| 1 Goldfish | 6 × 6 | 9 | 4 | 99 |
-| 2 Frog | 7 × 7 | 15 | 6 | 30 |
-| 3 Captain Octopus | 9 × 8 | 20 | 6 | 12 |
+| 1 Goldfish | 6 × 6 | 9 | 4 | 89 |
+| 2 Frog | 7 × 7 | 15 | 6 | 46 |
+| 3 Captain Octopus | 9 × 8 | 20 | 6 | 18 |
 
 ## 3.6 Not in <Badge type="warning" text="Coming soon" />
 

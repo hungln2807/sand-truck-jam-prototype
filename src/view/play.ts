@@ -132,6 +132,7 @@ export class PlayView {
 
     /** between: how much of the time to the next step has gone, 0 to 1. */
     update(seconds: number, between: number): void {
+        if (this.drag && (this.panel || this.rules.status !== 'playing' || this.rules.snapshot().stuck)) this.letGo(this.drag);
         if (this.drag?.moved) this.follow(this.drag);
         for (const [truck, one] of [...this.parked]) this.move(truck, one, seconds);
         this.road.update(seconds, between);
@@ -365,6 +366,15 @@ export class PlayView {
     private roadFull(): void {
         SOUND.blocked();
         this.scene.tweens.add({ targets: this.pill, scale: 1.25, duration: 110, yoyo: true, repeat: 1 });
+    }
+
+    /** The game stopped under the finger: the truck glides back to where the rules have it. */
+    private letGo(drag: Drag): void {
+        this.drag = undefined;
+        const one = this.parked.get(drag.truck);
+        if (!one || one.gate !== undefined) return;
+        one.route = [this.state(drag.truck)];
+        one.speed = MOTION.settleCells;
     }
 
     /** The finger lets go: the truck glides into the nearest cell, and at a gate it drives out. */

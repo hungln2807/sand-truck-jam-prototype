@@ -1,10 +1,10 @@
 /**
- * Makes the yards of the levels from the pictures of sand: node --import tsx tools/level/make.ts [level id] [--check]
- * The way out is built backwards: the truck that leaves last is parked first, so there is always an order that works.
- * It writes the level and the win it was built for (src/levels/wins). The road runs in real time; between two trucks the maker waits until nobody finds sand.
- * --check: exit 1 when a level file is not what this makes. --search: look for another yard instead of the kept one (`seed`).
+ * The yards of the levels: node --import tsx tools/level/make.ts [level id] [--search | --check]
+ * --search: makes a NEW yard for the picture of sand, built backwards: the truck that leaves last is parked first. The kept yard is overwritten.
+ * Without it the kept yard stays, and only the win kept for it (src/levels/wins) is found anew: do that after a change of the rules.
+ * --check: exit 1 when a level does not hold its picture or its kept win no longer wins.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createGame, type Gate, type Level, type RulesGame, type Truck } from '../../src/core/game';
 
 interface Plan {
@@ -20,16 +20,14 @@ interface Plan {
     wanted: [number, number];
     /** Fewest trucks on the road at the busiest moment of the way the level is built for. */
     busiest: number;
-    /** The yard that was kept. */
-    seed: number;
 }
 
 const PLANS: Plan[] = [
-    { id: '001', name: 'Goldfish', picture: 'goldfish', places: 5, yard: { width: 6, height: 6 }, grainsPerCell: 210, wanted: [75, 100], busiest: 2, seed: 2,
+    { id: '001', name: 'Goldfish', picture: 'goldfish', places: 5, yard: { width: 6, height: 6 }, grainsPerCell: 210, wanted: [75, 100], busiest: 2,
       gates: [{ side: 'top', from: 2, size: 2 }, { side: 'left', from: 3, size: 1 }, { side: 'right', from: 1, size: 2 }, { side: 'bottom', from: 1, size: 1 }] },
-    { id: '002', name: 'Frog', picture: 'frog', places: 5, yard: { width: 7, height: 7 }, grainsPerCell: 128, wanted: [25, 50], busiest: 3, seed: 2,
+    { id: '002', name: 'Frog', picture: 'frog', places: 5, yard: { width: 7, height: 7 }, grainsPerCell: 128, wanted: [25, 50], busiest: 3,
       gates: [{ side: 'top', from: 1, size: 1 }, { side: 'top', from: 4, size: 2 }, { side: 'left', from: 4, size: 2 }, { side: 'right', from: 2, size: 1 }, { side: 'bottom', from: 5, size: 1 }] },
-    { id: '003', name: 'Captain Octopus', picture: 'octopus', places: 5, yard: { width: 9, height: 8 }, grainsPerCell: 86, wanted: [3, 15], busiest: 4, seed: 3,
+    { id: '003', name: 'Captain Octopus', picture: 'octopus', places: 5, yard: { width: 9, height: 8 }, grainsPerCell: 86, wanted: [3, 15], busiest: 4,
       gates: [{ side: 'top', from: 3, size: 1 }, { side: 'top', from: 6, size: 2 }, { side: 'left', from: 2, size: 1 }, { side: 'right', from: 1, size: 2 }, { side: 'right', from: 5, size: 1 }, { side: 'bottom', from: 2, size: 2 }] }
 ];
 const SEED = 1;
@@ -205,33 +203,51 @@ function drive(level: Level, leaving: number[], every: number): { play: unknown[
     return game.status === 'won' ? { play, steps } : null;
 }
 
-type Made = { level: Level; seed: number; careless: number; play: unknown[]; steps: number };
+const picture = (plan: Plan) => readFileSync(`tools/level/pictures/${plan.picture}.txt`, 'utf8').trim().split('\n');
+type Win = NonNullable<ReturnType<typeof drive>>;
 
-function make(plan: Plan): Made {
-    const sand = readFileSync(`tools/level/pictures/${plan.picture}.txt`, 'utf8').trim().split('\n');
+/** The quickest way to send the trucks out in this order that still wins. */
+const quickest = (level: Level, leaving: number[]) => [60, 80, 100, 140, 0].reduce<Win | null>((found, every) => found ?? drive(level, leaving, every), null);
+
+/** An order that wins in this yard, found by playing. */
+function anyWin(level: Level): Win {
+    const roll = dice(9);
+    for (let play = 0; play < 2000; play++) {
+        const game = start(level);
+        const leaving: number[] = [];
+        while (game.status === 'playing' && !game.snapshot().stuck) {
+            const yard = game.snapshot().trucks.flatMap((truck, i) => (truck.where === 'yard' ? [i] : []));
+            let sent = -1;
+            while (sent < 0 && yard.length) {
+                const truck = yard.splice(roll(yard.length), 1)[0];
+                if (send(game, truck)) sent = truck;
+            }
+            if (sent < 0) break;
+            leaving.push(sent);
+            run(game);
+        }
+        const won = game.status === 'won' ? quickest(level, leaving) : null;
+        if (won) return won;
+    }
+    throw new Error(`${level.name}: no win found`);
+}
+
+function search(plan: Plan): { level: Level; win: Win } {
+    const sand = picture(plan);
     const all = loads(sand, plan.grainsPerCell);
-    const search = process.argv.includes('--search');
     const seen: number[] = [];
-    for (let seed = search ? 1 : plan.seed; seed <= (search ? 3000 : plan.seed); seed++) {
+    for (let seed = 1; seed <= 3000; seed++) {
         const roll = dice(seed * 7919);
         const leaving = order(plan, sand, all, roll);
         const trucks = leaving && park(plan, all, leaving, roll);
         if (!trucks) continue;
         const level: Level = { name: plan.name, sand, places: plan.places, yard: plan.yard, gates: plan.gates, trucks };
-        let share = -1;
-        if (search) {
-            if (freeNow(level) > Math.ceil(all.length / 2)) continue;
-            share = careless(level, 24);
-            seen.push(share);
-            if (share < plan.wanted[0] || share > plan.wanted[1]) continue;
-            share = careless(level);
-            if (share < plan.wanted[0] || share > plan.wanted[1]) continue;
-        }
-        const won = [60, 80, 100, 140, 0].reduce<ReturnType<typeof drive>>((found, every) => found ?? drive(level, leaving, every), null);
-        if (!won && search) continue;
-        if (!won) throw new Error(`${plan.id}: the way it was built for does not win`);
-        const { play, steps } = won;
-        return { level, seed, careless: share, play, steps };
+        if (freeNow(level) > Math.ceil(all.length / 2)) continue;
+        const share = careless(level);
+        seen.push(share);
+        if (share < plan.wanted[0] || share > plan.wanted[1]) continue;
+        const win = quickest(level, leaving);
+        if (win) return { level, win };
     }
     throw new Error(`${plan.id}: nothing fits the plan; careless players won ${seen.slice(0, 30).join(', ')} of 100`);
 }
@@ -242,20 +258,30 @@ const text = (level: Level) => {
     return `{\n  "name": ${JSON.stringify(level.name)},\n  "places": ${level.places},\n  "yard": ${line(level.yard)},\n  "gates": ${list(level.gates)},\n  "trucks": ${list(level.trucks)},\n  "sand": ${list(level.sand)}\n}\n`;
 };
 
-let stale = 0;
-for (const plan of PLANS.filter((one) => !process.argv[2] || process.argv[2].startsWith('--') || process.argv[2] === one.id)) {
+const has = (name: string) => process.argv.includes(name);
+const only = process.argv.slice(2).find((one) => !one.startsWith('--'));
+let wrong = 0;
+for (const plan of PLANS.filter((one) => !only || only === one.id)) {
     const file = `src/levels/${plan.id}.json`;
-    const made = make(plan);
-    if (process.argv.includes('--check')) {
-        if (!existsSync(file) || readFileSync(file, 'utf8') !== text(made.level)) {
-            stale++;
-            console.log(`${file} is not what tools/level/make.ts makes`);
+    const kept = `src/levels/wins/${plan.id}.json`;
+    if (has('--check')) {
+        const level: Level = JSON.parse(readFileSync(file, 'utf8'));
+        const game = createGame(level, SEED);
+        for (const move of JSON.parse(readFileSync(kept, 'utf8')).play) {
+            if (move[0] === 'step') game.step!();
+            else game.input(move[1]);
         }
+        const faults = [level.sand.join() !== picture(plan).join() && 'does not hold its picture', game.status !== 'won' && 'its kept win does not win'].filter(Boolean);
+        wrong += faults.length;
+        for (const fault of faults) console.log(`${plan.id}: ${fault}`);
         continue;
     }
-    writeFileSync(file, text(made.level));
+    const made = has('--search') ? search(plan) : null;
+    if (made) writeFileSync(file, text(made.level));
+    const level = made?.level ?? (JSON.parse(readFileSync(file, 'utf8')) as Level);
+    const win = made?.win ?? anyWin(level);
     mkdirSync('src/levels/wins', { recursive: true });
-    writeFileSync(`src/levels/wins/${plan.id}.json`, `${JSON.stringify({ play: made.play })}\n`);
-console.log(`${plan.id} ${plan.name}: seed ${made.seed}, ${made.level.trucks.length} trucks, ${freeNow(made.level)} free at the start, ${made.careless < 0 ? '?' : made.careless} of 100 careless players win; its win takes ${Math.round(made.steps / 20)} s on the road`);
+    writeFileSync(kept, `${JSON.stringify({ play: win.play })}\n`);
+    console.log(`${plan.id} ${level.name}: ${level.trucks.length} trucks, ${freeNow(level)} free at the start, ${careless(level, 200)} of 100 careless players win; its win takes ${Math.round(win.steps / 20)} s on the road`);
 }
-process.exit(stale ? 1 : 0);
+process.exit(wrong ? 1 : 0);
