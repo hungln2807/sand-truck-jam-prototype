@@ -15,9 +15,9 @@ const DRAG = 12;
 /** So many cells past the wall and the finger pulls the truck out of the gate. */
 const PULL = 0.22;
 /** A truck under the finger slips past others that it would touch by less than this, in cells. */
-const SLIP = 0.1;
+const SLIP = 0.03;
 /** Blocked at a corner by less than this, it is led round it. */
-const CORNER = 0.42;
+const CORNER = 0.22;
 /** The longest way it moves at once, in cells, so that it never jumps over anything. */
 const BIT = 0.08;
 
@@ -122,7 +122,8 @@ export class PlayView {
 
     lookState(): object {
         const snapshot = this.rules.snapshot();
-        return { percent: this.percent.text, onRoad: snapshot.road.length, sandAgrees: this.sand.shown().join() === snapshot.sand.join(), places: this.places, held: snapshot.picked, go: this.go.visible, cell: this.cell, panel: this.panel ? this.panel.length : 0, quiet: this.quiet, guide: !!this.guideHand };
+        return { percent: this.percent.text, onRoad: snapshot.road.length, sandAgrees: this.sand.shown().join() === snapshot.sand.join(), places: this.places, held: snapshot.picked, go: this.go.visible, cell: this.cell, panel: this.panel ? this.panel.length : 0, quiet: this.quiet, guide: !!this.guideHand,
+                 yard: [...this.parked].map(([truck, one]) => ({ truck, x: one.x, y: one.y })), road: this.road.places() };
     }
 
     /** The rules have made one step of the road. */
@@ -133,7 +134,7 @@ export class PlayView {
     /** between: how much of the time to the next step has gone, 0 to 1. */
     update(seconds: number, between: number): void {
         if (this.drag && (this.panel || this.rules.status !== 'playing' || this.rules.snapshot().stuck)) this.letGo(this.drag);
-        if (this.drag?.moved) this.follow(this.drag);
+        if (this.drag?.moved) this.follow(this.drag, seconds);
         for (const [truck, one] of [...this.parked]) this.move(truck, one, seconds);
         this.road.update(seconds, between);
         this.blow(seconds);
@@ -162,8 +163,10 @@ export class PlayView {
                 }
             } else if (event.type === 'drove') {
                 const one = this.parked.get(event.truck)!;
-                one.route = event.path.slice(one.x === event.path[0].x && one.y === event.path[0].y ? 1 : 0);
-                one.speed = Math.max(MOTION.driveCells, (event.path.length + 1) / MOTION.driveOutS);
+                // Still on its way to the gate from the finger: first there.
+                const there = one.route.length === 0 && one.x === event.path[0].x && one.y === event.path[0].y;
+                one.route = [...one.route, ...event.path.slice(there || one.route.length > 0 ? 1 : 0)];
+                one.speed = one.route.length > event.path.length ? MOTION.dragCells : MOTION.driveCells;
                 one.gate = event.gate;
                 SOUND.drive();
                 this.guide(null);
@@ -289,32 +292,38 @@ export class PlayView {
         input.on('pointerupoutside', up);
     }
 
+    /** Leads a place towards the finger, bit by bit, until walls and other trucks stop it or `most` cells are gone. It never jumps over anything. */
+    private lead(drag: Drag, place: Cell, most: number): void {
+        const taken = this.takenBut(drag.truck);
+        const free = (x: number, y: number) => this.fits(drag.truck, taken, x, y);
+        for (let gone = 0; gone < most; ) {
+            const [dx, dy] = [drag.wantX - place.x, drag.wantY - place.y];
+            const [was, high] = [place.x, place.y];
+            const bit = Math.min(BIT, most - gone);
+            const go = (far: number) => Phaser.Math.Clamp(far, -bit, bit);
+            if (Math.abs(dx) > 0.001 && free(place.x + go(dx), place.y)) place.x += go(dx);
+            if (Math.abs(dy) > 0.001 && free(place.x, place.y + go(dy))) place.y += go(dy);
+            if (place.x === was && place.y === high) {
+                // Stopped by a corner it only just touches: into the lane it nearly stands in, when that lets it go on.
+                const alongX = Math.abs(dx) >= Math.abs(dy);
+                const off = alongX ? Math.round(place.y) - place.y : Math.round(place.x) - place.x;
+                if (Math.max(Math.abs(dx), Math.abs(dy)) < 0.3 || Math.abs(off) < 0.001 || Math.abs(off) > CORNER) return;
+                if (alongX ? !free(place.x + go(dx), Math.round(place.y)) : !free(Math.round(place.x), place.y + go(dy))) return;
+                if (alongX) place.y += go(off);
+                else place.x += go(off);
+            }
+            gone += Math.max(0.001, Math.hypot(place.x - was, place.y - high));
+        }
+    }
+
     /** The truck goes where the finger is, as far as walls and other trucks let it; at a gate a pull past the wall takes it out. */
-    private follow(drag: Drag): void {
+    private follow(drag: Drag, seconds: number): void {
         const one = this.parked.get(drag.truck);
         if (!one) return;
         one.route = [];
-        const taken = this.takenBut(drag.truck);
         const [fromX, fromY] = [one.x, one.y];
-        for (let i = 0; i < 160; i++) {
-            const [dx, dy] = [drag.wantX - one.x, drag.wantY - one.y];
-            const [stepX, stepY] = [Phaser.Math.Clamp(dx, -BIT, BIT), Phaser.Math.Clamp(dy, -BIT, BIT)];
-            const movedX = Math.abs(dx) > 0.001 && this.shift(one, drag.truck, taken, stepX, 0);
-            const movedY = Math.abs(dy) > 0.001 && this.shift(one, drag.truck, taken, 0, stepY);
-            if (movedX || movedY) continue;
-            // Stuck at a corner: lead it into the lane it nearly stands in, when that lets it go on.
-            const alongX = Math.abs(dx) >= Math.abs(dy);
-            if (Math.max(Math.abs(dx), Math.abs(dy)) < 0.3) break;
-            const off = alongX ? Math.round(one.y) - one.y : Math.round(one.x) - one.x;
-            if (Math.abs(off) < 0.001 || Math.abs(off) > CORNER) break;
-            const lane = alongX ? { x: one.x + Math.sign(dx) * BIT, y: Math.round(one.y) } : { x: Math.round(one.x), y: one.y + Math.sign(dy) * BIT };
-            if (!this.fits(drag.truck, taken, lane.x, lane.y)) break;
-            const lead = Phaser.Math.Clamp(off, -BIT, BIT);
-            if (alongX) one.y += lead;
-            else one.x += lead;
-        }
-        const far = Math.hypot(one.x - fromX, one.y - fromY);
-        if (far > 0.12) this.puff(one.picture.x, one.picture.y, 7);
+        this.lead(drag, one, MOTION.dragCells * seconds);
+        if (Math.hypot(one.x - fromX, one.y - fromY) > 0.12) this.puff(one.picture.x, one.picture.y, 7);
 
         const at = this.nearest(drag.truck);
         const [across, down] = this.span(drag.truck);
@@ -331,14 +340,6 @@ export class PlayView {
         }
     }
 
-    /** Moves the truck a bit when nothing is in the way. */
-    private shift(one: Parked, truck: number, taken: Set<number>, dx: number, dy: number): boolean {
-        if (!this.fits(truck, taken, one.x + dx, one.y + dy)) return false;
-        one.x += dx;
-        one.y += dy;
-        return true;
-    }
-
     private fits(truck: number, taken: Set<number>, x: number, y: number): boolean {
         const [across, down] = this.span(truck);
         const { width, height } = this.level.yard;
@@ -349,8 +350,11 @@ export class PlayView {
 
     private takenBut(but: number): Set<number> {
         const out = new Set<number>();
-        this.rules.snapshot().trucks.forEach(({ x, y, where }, truck) => {
-            if (truck === but || where !== 'yard') return;
+        this.rules.snapshot().trucks.forEach((state, truck) => {
+            // One that is still seen driving out blocks too, where it is seen.
+            const seen = this.parked.get(truck);
+            if (truck === but || !seen) return;
+            const [x, y] = state.where === 'yard' ? [state.x, state.y] : [Math.round(seen.x), Math.round(seen.y)];
             const [across, down] = this.span(truck);
             for (let i = 0; i < across; i++) for (let j = 0; j < down; j++) out.add((y + j) * this.level.yard.width + x + i);
         });
@@ -358,8 +362,7 @@ export class PlayView {
     }
 
     /** The cell, of those the rules allow, that is nearest to where the truck is shown. */
-    private nearest(truck: number): Cell {
-        const { x, y } = this.parked.get(truck)!;
+    private nearest(truck: number, { x, y }: Cell = this.parked.get(truck)!): Cell {
         return this.freeFor(truck).reduce((one, other) => (Math.hypot(other.x - x, other.y - y) < Math.hypot(one.x - x, one.y - y) ? other : one));
     }
 
@@ -380,11 +383,19 @@ export class PlayView {
     /** The finger lets go: the truck glides into the nearest cell, and at a gate it drives out. */
     private put(drag: Drag): void {
         const at = this.state(drag.truck);
-        const to = this.nearest(drag.truck);
+        const one = this.parked.get(drag.truck)!;
+        // A quick finger is ahead of its truck: the truck still goes as far as it would have come.
+        const start = this.nearest(drag.truck);
+        const end = { x: one.x, y: one.y };
+        this.lead(drag, end, 40);
+        const to = this.nearest(drag.truck, end);
+        const route = this.wayOver(this.freeFor(drag.truck), start, to);
         const moved = to.x !== at.x || to.y !== at.y;
         const { road, places } = this.rules.snapshot();
         const leaves = this.gatesAt(drag.truck, to).length > 0 && road.length < places;
         if (moved) this.act({ type: 'slide', x: to.x, y: to.y });
+        one.route = route;
+        one.speed = route.length > 1 ? MOTION.dragCells : MOTION.settleCells;
         if (!leaves) {
             if (!moved) this.act({ type: 'drop' });
             return;
@@ -409,6 +420,26 @@ export class PlayView {
         return [this.state(truck), ...this.rules.actions().flatMap((one) => (one.type === 'slide' ? [{ x: one.x, y: one.y }] : []))];
     }
 
+    /** The cells from one place to another over free ones, both ends included. */
+    private wayOver(free: Cell[], from: Cell, to: Cell): Cell[] {
+        const key = ({ x, y }: Cell) => y * 100 + x;
+        const open = new Set(free.map(key));
+        const before = new Map<number, Cell | null>([[key(from), null]]);
+        const next = [from];
+        for (const cell of next) {
+            if (key(cell) === key(to)) break;
+            for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                const other = { x: cell.x + dx, y: cell.y + dy };
+                if (!open.has(key(other)) || before.has(key(other))) continue;
+                before.set(key(other), cell);
+                next.push(other);
+            }
+        }
+        const way: Cell[] = [];
+        for (let cell: Cell | null | undefined = to; cell; cell = before.get(key(cell))) way.unshift(cell);
+        return way;
+    }
+
     // ---- what moves in the yard
 
     private move(truck: number, one: Parked, seconds: number): void {
@@ -430,7 +461,7 @@ export class PlayView {
         const x = this.left + (one.x + across / 2) * this.cell + Math.sin(one.shaking * 70) * (one.shaking > 0 ? 6 : 0);
         const y = this.top + (one.y + down / 2) * this.cell;
         const held = this.rules.snapshot().picked === truck;
-        one.picture.setPosition(x, y - (held ? 4 : 0)).setDepth(held ? DEPTH.held : one.gate !== undefined ? DEPTH.driving : DEPTH.truck + (one.y + down) * 0.1).setScale((this.cell / CELL) * (held ? 1.05 : 1));
+        one.picture.setPosition(x, y).setDepth(held ? DEPTH.held : one.gate !== undefined ? DEPTH.driving : DEPTH.truck + (one.y + down) * 0.1).setScale(this.cell / CELL);
         if (one.gate !== undefined && one.route.length === 0) this.leave(truck, one, { x, y });
     }
 

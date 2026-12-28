@@ -10,7 +10,7 @@ What was not seen there carries the badge "Trying out". The pictures are our own
 Trucks stand crowded in a walled yard. A truck is one cell wide and 2 or 3 cells long.
 
 1. The player drags a truck. It follows the finger freely, along and sideways, also round corners, and never turns. Let go, it glides into the nearest cell.
-2. Trucks cannot pass through each other or the wall.
+2. Trucks block each other, and the wall blocks them. A truck under a fast finger still drives every bit of the way and stops at the first thing in it.
 3. A truck that cannot move at all is refused with a small shake.
 4. Sliding costs nothing and there is no clock.
 
@@ -27,12 +27,12 @@ Gates are openings in the wall, 1 or 2 cells wide, on any side. Every truck may 
 The picture is made of 80 × 60 grains and stands open at the bottom, right above the road. The road is a loop.
 
 1. The road runs in real time. Every truck drives round at the same speed, about **5 seconds** a round: slower below the picture, faster on the rest.
-   Trucks do not overtake; a new one waits at the edge until there is room.
+   Trucks never pass through each other: the next one stays behind, a new one waits beside the road until there is room, and a full one drives to the exit in the row.
 2. While a truck is below the picture it takes, **20 times a second**, one grain of its colour from each of the **15** columns over its box, if one lies
    at the very bottom there. A grain with another colour below it cannot be reached.
 3. What lay above comes down, and sand flows: where a column stands more than one grain higher than the next, grains slide down the slope.
    Holes close and the picture sinks into heaps, and colours mix on the slopes.
-4. A truck that is full leaves for good and frees its place. One that is not full keeps its place and drives round again.
+4. A truck that is full frees its place at once and leaves by the exit at the right. One that is not full keeps its place and drives round again.
 5. The player may go on moving trucks all the time. With all places taken no further truck gets out of a gate.
 
 The trucks of a colour together hold exactly the grains of that colour. A longer truck holds more: 3 cells hold about half as much again as 2.
@@ -62,8 +62,8 @@ The yards are made by `tools/level/make.ts`, backwards from the last truck to le
 | Level | Yard | Trucks | Colours | Of 100 players who send out any free truck and then wait, this many win without the extra place |
 |---|---|---|---|---|
 | 1 Goldfish | 6 × 6 | 9 | 4 | 89 |
-| 2 Frog | 7 × 7 | 15 | 6 | 46 |
-| 3 Captain Octopus | 9 × 8 | 20 | 6 | 18 |
+| 2 Frog | 7 × 7 | 15 | 6 | 44 |
+| 3 Captain Octopus | 9 × 8 | 20 | 6 | 16 |
 
 ## 3.6 Not in <Badge type="warning" text="Coming soon" />
 

@@ -48,7 +48,7 @@ export const COLOURS: Record<string, { sand: number; cab: string; box: string; d
 export const SAND = { x: 70, y: 196, grain: 8 } as const;
 
 /** The road: a loop, its upper straight runs right below the picture. Middle lines; where the drawn straights end. */
-export const ROAD = { left: 104, right: 676, top: 721, bottom: 825, width: 62, truck: 52 } as const;
+export const ROAD = { left: 104, right: 676, top: 721, bottom: 825, width: 62, truck: 56 } as const;
 
 /** The yard is fitted into this box. */
 export const YARD = { middleX: WIDTH / 2, top: 906, maxWidth: 584, maxHeight: 584, maxCell: 92, wall: 22 } as const;
@@ -56,10 +56,10 @@ export const YARD = { middleX: WIDTH / 2, top: 906, maxWidth: 584, maxHeight: 58
 export const DEPTH = { ground: 0, road: 2, sand: 5, yard: 8, truck: 20, held: 40, driving: 60, grains: 70, head: 80, guide: 90, panel: 200 } as const;
 
 export const MOTION = {
-    /** Cells a second: a truck that glides into its cell, one sent out by itself; and it is out of the gate after so many seconds at the latest. */
+    /** Cells a second: a truck under the finger at most, one that glides into its cell, one that drives out by itself (as in the rules: stepsPerCell). */
+    dragCells: 26,
     settleCells: 9,
-    driveCells: 16,
-    driveOutS: 0.25,
+    driveCells: 10,
     /** Points a second of a full truck on its way off the screen. */
     leaveSpeed: 430,
     grainFlyMs: 200,

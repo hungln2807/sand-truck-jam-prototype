@@ -6,11 +6,18 @@ export const TUNING = {
      */
     loop: 2040,
     straight: 800,
+    /** From here a full truck turns off to the right and is gone. */
+    exit: 750,
     slow: 14,
     fast: 31,
     /** How much road one cell of a truck's length takes, and the space kept between two trucks. */
-    cell: 64,
+    cell: 70,
     space: 18,
+    /** Steps a truck needs for one cell of the yard when it drives out by itself. */
+    stepsPerCell: 2,
+    /** So many steps before the road a truck stops and looks: it comes in when there is room, and from then on the others keep clear of it. A second one waits so much further back. */
+    holdAt: 6,
+    holdBehind: 12,
     /** How many columns to each side of its middle a truck reaches, and how many grains it takes from each of them in one step. */
     reach: 7,
     grainsPerStep: 1,

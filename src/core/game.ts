@@ -67,7 +67,8 @@ export type GameEvent =
 export interface TruckState {
     x: number;
     y: number;
-    where: 'yard' | 'road' | 'gone';
+    /** leaving: full, its place is free again, but it still drives to the exit and nobody gets past it. */
+    where: 'yard' | 'road' | 'leaving' | 'gone';
     load: number;
     /** On the road: where its middle is on the loop, and how many steps it still needs to get there from the gate. */
     at: number;
@@ -138,8 +139,13 @@ class SandGame implements RulesGame {
     step(): GameEvent[] {
         const events: GameEvent[] = [];
         if (this.status !== 'playing' || this.stuck) return events;
-        for (const truck of [...this.road]) {
+        for (const truck of this.onLoop()) {
             const state = this.trucks[truck];
+            if (state.where === 'leaving') {
+                this.driveOn(truck);
+                if (state.at >= TUNING.exit && state.at < TUNING.loop / 2) state.where = 'gone';
+                continue;
+            }
             if (state.coming > 0) this.come(truck, events);
             else {
                 this.driveOn(truck);
@@ -147,7 +153,8 @@ class SandGame implements RulesGame {
             }
         }
         if (this.left === 0) return this.end('won', events);
-        if (this.road.length < this.places || this.road.some((truck) => this.finds(truck))) return events;
+        const goesOn = this.road.length < this.places || this.road.some((truck) => this.finds(truck)) || this.trucks.some(({ where }) => where === 'leaving');
+        if (goesOn) return events;
         if (this.extra <= 0) return this.end('lost', events);
         this.stuck = true;
         events.push({ type: 'stuck' });
@@ -229,32 +236,44 @@ class SandGame implements RulesGame {
         this.picked = -1;
         const { x, y } = path[path.length - 1];
         const { side } = this.level.gates[gate];
-        const { straight, loop, wayFrom, joinLeft, joinRight } = TUNING;
+        const { straight, loop, wayFrom, joinLeft, joinRight, stepsPerCell } = TUNING;
         // The lower straight runs from right to left, half a loop after the upper one.
-const middle = (x + this.span(truck)[0] / 2) / this.level.yard.width;
+        const middle = (x + this.span(truck)[0] / 2) / this.level.yard.width;
         const toLeft = side === 'left' || (side === 'bottom' && middle < 1 / 2);
         const share = side === 'top' ? middle : toLeft ? joinLeft : joinRight;
         const joins = Math.round(loop / 2 + straight * (1 - share));
-        Object.assign(this.trucks[truck], { x, y, where: 'road', at: joins, coming: wayFrom[side] });
+        Object.assign(this.trucks[truck], { x, y, where: 'road', at: joins, coming: wayFrom[side] + (path.length - 1) * stepsPerCell });
         this.road.push(truck);
         return [{ type: 'drove', truck, path, gate, joins }];
     }
 
-    /** From the gate to the road; there it waits until there is room between the others. */
+    /** From the gate to the road. Just before it the truck waits until there is room between the others, and behind one that waits there already. */
     private come(truck: number, events: GameEvent[]): void {
         const state = this.trucks[truck];
-        const others = this.road.filter((other) => other !== truck && this.trucks[other].coming === 0);
-        const room = others.every((other) => Math.min(this.ahead(truck, other), this.ahead(other, truck)) >= this.gap(truck, other));
-        if (state.coming === 1 && !room) return;
+        const { holdAt, holdBehind } = TUNING;
+        const before = this.road.slice(0, this.road.indexOf(truck)).filter((other) => this.trucks[other].coming >= holdAt && this.trucks[other].at === state.at).length;
+        if (before > 0 && state.coming === holdAt + holdBehind) return;
+        const room = this.onLoop().every((other) => other === truck || !this.onRoad(other) || Math.min(this.ahead(truck, other), this.ahead(other, truck)) >= this.gap(truck, other));
+        if (state.coming === holdAt && !room) return;
         state.coming--;
         if (state.coming === 0) events.push({ type: 'arrived', truck });
+    }
+
+    /** The trucks on the road and the full ones on their way to the exit. */
+    private onLoop(): number[] {
+        return this.trucks.flatMap(({ where }, truck) => (where === 'road' || where === 'leaving' ? [truck] : []));
+    }
+
+    /** On the loop, or so near that the others keep its place free. */
+    private onRoad(truck: number): boolean {
+        return this.trucks[truck].coming < TUNING.holdAt;
     }
 
     private driveOn(truck: number): void {
         const state = this.trucks[truck];
         let far: number = state.at < TUNING.straight ? TUNING.slow : TUNING.fast;
-        for (const other of this.road) {
-            if (other === truck || this.trucks[other].coming > 0) continue;
+        for (const other of this.onLoop()) {
+            if (other === truck || !this.onRoad(other)) continue;
             far = Math.min(far, Math.max(0, this.ahead(truck, other) - this.gap(truck, other)));
         }
         state.at = (state.at + far) % TUNING.loop;
@@ -296,7 +315,7 @@ const middle = (x + this.span(truck)[0] / 2) / this.level.yard.width;
         this.sand.settle(columns);
         events.push({ type: 'scooped', truck, columns });
         if (state.load < holds) return;
-        state.where = 'gone';
+        state.where = state.at >= TUNING.exit && state.at < TUNING.loop / 2 ? 'gone' : 'leaving';
         this.road = this.road.filter((one) => one !== truck);
         events.push({ type: 'full', truck });
     }
@@ -368,6 +387,7 @@ const middle = (x + this.span(truck)[0] / 2) / this.level.yard.width;
     private end(status: 'won' | 'lost', events: GameEvent[]): GameEvent[] {
         this.status = status;
         this.stuck = false;
+        for (const truck of this.trucks) if (truck.where === 'leaving') truck.where = 'gone';
         events.push({ type: status });
         return events;
     }
