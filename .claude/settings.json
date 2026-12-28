@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && [ -d node_modules/tsx ] && [ -d node_modules/typescript ] && node --import tsx tools/port/hook.ts || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

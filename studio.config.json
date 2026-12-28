@@ -1,0 +1,30 @@
+{
+  "viewports": [
+    {
+      "name": "phone",
+      "width": 390,
+      "height": 844,
+      "scale": 2
+    }
+  ],
+  "levelUrl": "/?level={n}",
+  "storage": {
+    "sand-truck-jam.levels-done": "99"
+  },
+  "assets": [],
+  "checks": [
+    {
+      "name": "the yards are what tools/level/make.ts makes from the pictures of sand",
+      "run": "node --import tsx tools/level/make.ts --check"
+    }
+  ],
+  "fpsFloor": 45,
+  "publish": {
+    "visibility": "public",
+    "repo": "hungln2807/sand-truck-jam-prototype"
+  },
+  "privateSources": [
+    "../../kit/zf-framework/proto-kit/template",
+    "../../kit/prototype-builder-plugin/plugins/prototype-builder/skills/prototype-builder/templates"
+  ]
+}

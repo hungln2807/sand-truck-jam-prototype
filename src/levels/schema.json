@@ -1,0 +1,52 @@
+{
+  "type": "object",
+  "required": ["name", "sand", "places", "yard", "gates", "trucks"],
+  "additionalProperties": false,
+  "properties": {
+    "name": { "type": "string" },
+    "sand": { "type": "array", "minItems": 20, "maxItems": 90, "items": { "type": "string", "pattern": "^[BOWNGPYCVR]{20,120}$" } },
+    "places": { "type": "integer", "minimum": 2, "maximum": 8 },
+    "yard": {
+      "type": "object",
+      "required": ["width", "height"],
+      "additionalProperties": false,
+      "properties": {
+        "width": { "type": "integer", "minimum": 4, "maximum": 10 },
+        "height": { "type": "integer", "minimum": 4, "maximum": 9 }
+      }
+    },
+    "gates": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": ["side", "from", "size"],
+        "additionalProperties": false,
+        "properties": {
+          "side": { "type": "string", "enum": ["top", "bottom", "left", "right"] },
+          "from": { "type": "integer", "minimum": 0, "maximum": 9 },
+          "size": { "type": "integer", "minimum": 1, "maximum": 3 }
+        }
+      }
+    },
+    "trucks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 40,
+      "items": {
+        "type": "object",
+        "required": ["colour", "x", "y", "size", "facing", "holds"],
+        "additionalProperties": false,
+        "properties": {
+          "colour": { "type": "string", "pattern": "^[BOWNGPYCVR]$" },
+          "x": { "type": "integer", "minimum": 0, "maximum": 9 },
+          "y": { "type": "integer", "minimum": 0, "maximum": 8 },
+          "size": { "type": "integer", "minimum": 2, "maximum": 3 },
+          "facing": { "type": "string", "enum": ["up", "down", "left", "right"] },
+          "holds": { "type": "integer", "minimum": 1, "maximum": 1000 }
+        }
+      }
+    }
+  }
+}
